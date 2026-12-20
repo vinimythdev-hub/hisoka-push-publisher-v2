@@ -20,8 +20,9 @@ build/
 dist/
 *.spec
 
-# Knowledge Graph (Graphify)
+# Knowledge Graph (Graphify) e configuração local de agentes
 graphify-out/
+.agents/
 
 # Scripts locais avulsos e relatórios internos
 test_permalink.py
