@@ -3,6 +3,9 @@ import configuracao
 from servicos.wordpress import cadastrar_post, verificar_slug_existente, fazer_upload_midia, consultar_posts_em_lote
 
 bp_publicacao = Blueprint('publicacao', __name__)
+MAX_BULK_ITEMS = 100
+MAX_CONTENT_CHARS = 2_000_000
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 @bp_publicacao.route("/verificar-slug", methods=["GET"])
 def verificar_slug():
@@ -48,6 +51,8 @@ def extrair_urls_em_lote():
         return jsonify({"success": False, "message": "Nenhuma URL fornecida."}), 400
 
     urls_raw = dados["urls"]
+    if not isinstance(urls_raw, list) or len(urls_raw) > MAX_BULK_ITEMS:
+        return jsonify({"success": False, "message": f"Limite máximo de {MAX_BULK_ITEMS} URLs por lote."}), 400
     incluir_categoria_url = dados.get("incluir_categoria_url", True)
     
     ids_encontrados = []
@@ -99,6 +104,9 @@ def publicar_artigo():
     if not dados:
         return jsonify({"success": False, "message": "Nenhum dado recebido."}), 400
 
+    if len(str(dados.get("content") or "")) > MAX_CONTENT_CHARS:
+        return jsonify({"success": False, "message": "Conteúdo do artigo excede o limite máximo permitido."}), 400
+
     sucesso, mensagem, post_id, status, link = cadastrar_post(dados)
     
     if sucesso:
@@ -135,6 +143,12 @@ def publicar_em_lote():
     artigos = dados.get("articles", [])
     if not isinstance(artigos, list) or len(artigos) == 0:
         return jsonify({"success": False, "message": "Lista de artigos inválida ou vazia."}), 400
+    if len(artigos) > MAX_BULK_ITEMS:
+        return jsonify({"success": False, "message": f"Limite máximo de {MAX_BULK_ITEMS} artigos por lote."}), 400
+
+    for art in artigos:
+        if len(str(art.get("content") or "")) > MAX_CONTENT_CHARS:
+            return jsonify({"success": False, "message": "Conteúdo de artigo em lote excede o limite máximo permitido."}), 400
 
     resultados = []
 
@@ -211,8 +225,10 @@ def upload_media():
     caption = request.form.get("caption", "").strip()
     description = request.form.get("description", "").strip()
     
-    # Obter os bytes do arquivo e o MIME type
-    bytes_arquivo = file.read()
+    # Ler arquivo com limite estrito de memória
+    bytes_arquivo = file.stream.read(MAX_UPLOAD_BYTES + 1)
+    if len(bytes_arquivo) > MAX_UPLOAD_BYTES:
+        return jsonify({"success": False, "message": "Arquivo excede o tamanho máximo de 10 MB."}), 413
     mime_type = file.content_type or "image/jpeg"
     nome_arquivo = file.filename
     

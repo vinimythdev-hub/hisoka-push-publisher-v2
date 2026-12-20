@@ -1,5 +1,6 @@
-# Credenciais
+# Credenciais e dados locais de perfis
 .env
+data/
 
 # Cache do Python
 __pycache__/
@@ -21,3 +22,8 @@ dist/
 
 # Knowledge Graph (Graphify)
 graphify-out/
+
+# Scripts locais avulsos e relatórios internos
+test_permalink.py
+test_wp_link.py
+Relatorio_Tecnico_WordPress_Silencioso.pdf

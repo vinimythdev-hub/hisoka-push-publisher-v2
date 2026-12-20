@@ -229,7 +229,8 @@ class Program
             Console.ResetColor();
             try
             {
-                Process.Start(new ProcessStartInfo(chromiumPath, "--app=\"" + url + "\"") { UseShellExecute = false });
+                string profileDir = Path.Combine(Path.GetTempPath(), "HisokaEdgeProfile");
+                Process.Start(new ProcessStartInfo(chromiumPath, "--app=\"" + url + "\" --user-data-dir=\"" + profileDir + "\"") { UseShellExecute = false });
                 return;
             }
             catch (Exception ex)

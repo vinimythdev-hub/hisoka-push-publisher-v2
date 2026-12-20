@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template, send_file
+from flask import Blueprint, render_template, send_file, current_app
 import configuracao
 import io
 from reportlab.lib.pagesizes import letter
@@ -24,7 +24,8 @@ def home():
         wp_url=configuracao.WP_URL,
         perfis=dados_perfis.get("perfis", []),
         perfil_ativo_id=configuracao.PERFIL_ATIVO_ID,
-        perfil_ativo=perfil_ativo
+        perfil_ativo=perfil_ativo,
+        api_token=current_app.config.get("API_AUTH_TOKEN", "")
     )
 
 @bp_geral.route("/baixar-termo")

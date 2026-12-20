@@ -5,6 +5,7 @@ class TestApp(unittest.TestCase):
     def setUp(self):
         self.app = app.test_client()
         self.app.testing = True
+        self.auth_headers = {"X-Hisoka-Token": app.config["API_AUTH_TOKEN"]}
 
     def test_home_status_code(self):
         # Envia uma requisição GET para a rota inicial
@@ -14,7 +15,7 @@ class TestApp(unittest.TestCase):
 
     def test_wp_categories_endpoint(self):
         # Envia uma requisição GET para a rota de categorias
-        response = self.app.get('/wp-categories')
+        response = self.app.get('/wp-categories', headers=self.auth_headers)
         # Deve responder com status 200
         self.assertEqual(response.status_code, 200)
         # A resposta deve ser JSON
@@ -24,21 +25,21 @@ class TestApp(unittest.TestCase):
 
     def test_publish_endpoint_invalid_data(self):
         # Envia requisição com dados vazios para ver se retorna validação 400
-        response = self.app.post('/publish', json={})
+        response = self.app.post('/publish', json={}, headers=self.auth_headers)
         self.assertEqual(response.status_code, 400)
 
     def test_publish_bulk_endpoint_invalid_data(self):
         # Envia requisição sem dados para rota /publish-bulk (deve retornar 400)
-        response = self.app.post('/publish-bulk', json={})
+        response = self.app.post('/publish-bulk', json={}, headers=self.auth_headers)
         self.assertEqual(response.status_code, 400)
 
         # Envia requisição com lista de artigos vazia (deve retornar 400)
-        response = self.app.post('/publish-bulk', json={"articles": []})
+        response = self.app.post('/publish-bulk', json={"articles": []}, headers=self.auth_headers)
         self.assertEqual(response.status_code, 400)
 
     def test_verificar_slug_missing_param(self):
         # Envia requisição sem o parâmetro ?slug= (deve retornar 400)
-        response = self.app.get('/verificar-slug')
+        response = self.app.get('/verificar-slug', headers=self.auth_headers)
         self.assertEqual(response.status_code, 400)
 
     from unittest.mock import patch
@@ -47,7 +48,7 @@ class TestApp(unittest.TestCase):
         # Configura o mock para retornar True e o título do post, erro_verificacao como False
         mock_verificar.return_value = (True, "Post Existente", False)
         
-        response = self.app.get('/verificar-slug?slug=meu-slug')
+        response = self.app.get('/verificar-slug?slug=meu-slug', headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.is_json)
         
@@ -62,7 +63,7 @@ class TestApp(unittest.TestCase):
         # Configura o mock para retornar False, erro_verificacao como False
         mock_verificar.return_value = (False, "", False)
         
-        response = self.app.get('/verificar-slug?slug=meu-slug-livre')
+        response = self.app.get('/verificar-slug?slug=meu-slug-livre', headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.is_json)
         
@@ -89,7 +90,8 @@ class TestApp(unittest.TestCase):
         response = self.app.post(
             '/upload-media',
             data=dados,
-            content_type='multipart/form-data'
+            content_type='multipart/form-data',
+            headers=self.auth_headers
         )
         
         self.assertEqual(response.status_code, 200)
@@ -104,7 +106,8 @@ class TestApp(unittest.TestCase):
         response = self.app.post(
             '/upload-media',
             data={"title": "Sem arquivo"},
-            content_type='multipart/form-data'
+            content_type='multipart/form-data',
+            headers=self.auth_headers
         )
         self.assertEqual(response.status_code, 400)
         self.assertFalse(response.get_json().get("success"))
@@ -118,7 +121,7 @@ class TestApp(unittest.TestCase):
             "categories": ["Tech"],
             "featured_media": 42
         }
-        response = self.app.post('/publish', json=dados)
+        response = self.app.post('/publish', json=dados, headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
         mock_cadastrar.assert_called_once()
@@ -136,7 +139,7 @@ class TestApp(unittest.TestCase):
                 }
             ]
         }
-        response = self.app.post('/publish-bulk', json=dados)
+        response = self.app.post('/publish-bulk', json=dados, headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
         mock_cadastrar.assert_called_once()
@@ -153,7 +156,7 @@ class TestApp(unittest.TestCase):
             "resumo": "Resumo nativo do artigo",
             "categories": ["Cultura"]
         }
-        response = self.app.post('/publish', json=dados)
+        response = self.app.post('/publish', json=dados, headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
         mock_cadastrar.assert_called_once()
@@ -174,7 +177,7 @@ class TestApp(unittest.TestCase):
                 }
             ]
         }
-        response = self.app.post('/publish-bulk', json=dados)
+        response = self.app.post('/publish-bulk', json=dados, headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
         mock_cadastrar.assert_called_once()

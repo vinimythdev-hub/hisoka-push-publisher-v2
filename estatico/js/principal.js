@@ -3,6 +3,40 @@
    ========================================================================== */
 
 document.addEventListener("DOMContentLoaded", () => {
+    function obterTokenApi() {
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        return meta ? meta.getAttribute("content") || "" : "";
+    }
+
+    function apiFetch(url, options = {}) {
+        const headers = new Headers(options.headers || {});
+        const token = obterTokenApi();
+        if (token) {
+            headers.set("X-Hisoka-Token", token);
+        }
+        return fetch(url, { ...options, headers });
+    }
+
+    function sanitizarUrlSegura(urlBruta) {
+        if (!urlBruta || typeof urlBruta !== "string") return "#";
+        try {
+            const parsed = new URL(urlBruta, window.location.origin);
+            if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+                return parsed.href;
+            }
+        } catch (e) {}
+        return "#";
+    }
+
+    function escaparHtml(texto) {
+        return String(texto ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
     // Referências dos Elementos - Formulário de Entrada
     const formulario = document.getElementById("article-form");
     const entradaTitulo = document.getElementById("title");
@@ -177,10 +211,16 @@ document.addEventListener("DOMContentLoaded", () => {
             iconeSvg = `<svg xmlns="http://www.w3.org/2000/svg" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
         }
 
-        card.innerHTML = `
-            <span class="toast-icon">${iconeSvg}</span>
-            <span class="toast-content">${mensagem}</span>
-        `;
+        const spanIcon = document.createElement("span");
+        spanIcon.className = "toast-icon";
+        spanIcon.innerHTML = iconeSvg;
+
+        const spanContent = document.createElement("span");
+        spanContent.className = "toast-content";
+        spanContent.textContent = String(mensagem ?? "");
+
+        card.appendChild(spanIcon);
+        card.appendChild(spanContent);
 
         container.appendChild(card);
 
@@ -200,25 +240,36 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     
     // Função para adicionar linha ao terminal interativo
-    function adicionarLogTerminal(mensagem, tipo = "system") {
+    function adicionarLogTerminal(mensagem, tipo = "system", opcoes = null) {
         const linha = document.createElement("div");
         linha.className = `console-line ${tipo}`;
-        
+
         const spanTempo = document.createElement("span");
         spanTempo.className = "time";
         spanTempo.textContent = `[${obterDataHoraLog()}]`;
-        
         linha.appendChild(spanTempo);
-        
-        if (mensagem.includes("<a") || mensagem.includes("<strong")) {
-            const spanTemp = document.createElement("span");
-            spanTemp.innerHTML = mensagem;
-            linha.appendChild(spanTemp);
-        } else {
-            const noTexto = document.createTextNode(mensagem);
-            linha.appendChild(noTexto);
+
+        const spanConteudo = document.createElement("span");
+        if (opcoes && opcoes.prefixo) {
+            const strong = document.createElement("strong");
+            strong.textContent = opcoes.prefixo;
+            spanConteudo.appendChild(strong);
+            spanConteudo.appendChild(document.createTextNode(" "));
         }
-        
+        spanConteudo.appendChild(document.createTextNode(String(mensagem ?? "")));
+
+        if (opcoes && opcoes.linkUrl) {
+            const linkEl = document.createElement("a");
+            linkEl.href = sanitizarUrlSegura(opcoes.linkUrl);
+            linkEl.target = "_blank";
+            linkEl.rel = "noopener noreferrer";
+            if (opcoes.linkClass) linkEl.className = opcoes.linkClass;
+            if (opcoes.linkStyle) linkEl.style.cssText = opcoes.linkStyle;
+            linkEl.textContent = String(opcoes.linkTexto || opcoes.linkUrl);
+            spanConteudo.appendChild(linkEl);
+        }
+
+        linha.appendChild(spanConteudo);
         saidaConsole.appendChild(linha);
         saidaConsole.scrollTop = saidaConsole.scrollHeight;
     }
@@ -237,10 +288,17 @@ document.addEventListener("DOMContentLoaded", () => {
         if (htmlBruto === "") {
             previewVazio.classList.remove("hidden");
             previewConteudo.classList.add("hidden");
+            previewConteudo.removeAttribute("srcdoc");
         } else {
             previewVazio.classList.add("hidden");
             previewConteudo.classList.remove("hidden");
-            previewConteudo.innerHTML = htmlBruto;
+            const ehEscuro = document.documentElement.getAttribute("data-theme") === "dark";
+            const corTexto = ehEscuro ? "#e2e8f0" : "#0f172a";
+            previewConteudo.srcdoc =
+                `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><style>` +
+                `body{margin:0;padding:4px 2px;font-family:system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.6;color:${corTexto};background:transparent;}` +
+                `h1,h2,h3{margin-top:1rem;margin-bottom:0.5rem;}p{margin-bottom:0.75rem;}a{color:#2563eb;}` +
+                `</style></head><body>${htmlBruto}</body></html>`;
         }
     }
 
@@ -293,7 +351,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         temporizadorSlugCheck = setTimeout(() => {
-            fetch(`/verificar-slug?slug=${encodeURIComponent(slugLimpo)}`)
+            apiFetch(`/verificar-slug?slug=${encodeURIComponent(slugLimpo)}`)
                 .then(res => res.json())
                 .then(data => {
                     if (data.success) {
@@ -470,9 +528,16 @@ document.addEventListener("DOMContentLoaded", () => {
             if (art.status === "Publicado") classeStatus = "publicado";
             if (art.status === "Agendado") classeStatus = "agendado";
 
+            const tituloEsc = escaparHtml(art.title);
+            const statusEsc = escaparHtml(art.status);
+            const editSafe = escaparHtml(sanitizarUrlSegura(art.editLink));
+            const previewSafe = escaparHtml(sanitizarUrlSegura(art.previewLink));
+            const editTextoEsc = escaparHtml(art.editLink);
+            const previewTextoEsc = escaparHtml(art.previewLink);
+
             card.innerHTML = `
                 <div class="link-card-header">
-                    <span class="link-title" title="${art.title}">${art.title}</span>
+                    <span class="link-title" title="${tituloEsc}">${tituloEsc}</span>
                     <span class="link-status-badge ${classeStatus}">
                         ${art.status === "Publicado" ? `
                             <svg xmlns="http://www.w3.org/2000/svg" class="svg-icon mr-1" style="height:0.8rem; width:0.8rem;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -491,16 +556,16 @@ document.addEventListener("DOMContentLoaded", () => {
                                 <line x1="16" y1="13" x2="8" y2="13"/>
                             </svg>
                         `}
-                        ${art.status}
+                        ${statusEsc}
                     </span>
                 </div>
                 <div class="link-card-body" style="flex-direction: column; gap: 0.5rem; align-items: stretch;">
                     <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-                        <div class="link-url-wrapper" title="${art.editLink}" style="flex: 1; max-width: calc(100% - 32px);">
+                        <div class="link-url-wrapper" title="${editTextoEsc}" style="flex: 1; max-width: calc(100% - 32px);">
                             <span style="font-size: 0.65rem; background: rgba(236, 64, 122, 0.1); color: var(--color-primary); padding: 2px 6px; border-radius: 4px; font-weight: 600; margin-right: 0.5rem; white-space: nowrap;">WP ADMIN</span>
-                            <a href="${art.editLink}" target="_blank" class="link-url-text" style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${art.editLink}</a>
+                            <a href="${editSafe}" target="_blank" rel="noopener noreferrer" class="link-url-text" style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${editTextoEsc}</a>
                         </div>
-                        <button class="link-copy-btn" data-link="${art.editLink}" title="Copiar Link de Edição" style="flex-shrink: 0;">
+                        <button class="link-copy-btn" data-link="${editTextoEsc}" title="Copiar Link de Edição" style="flex-shrink: 0;">
                             <span class="copy-badge-pop">Copiado!</span>
                             <svg class="svg-icon copy-icon" style="height: 0.95rem; width: 0.95rem;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
@@ -512,11 +577,11 @@ document.addEventListener("DOMContentLoaded", () => {
                         </button>
                     </div>
                     <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-                        <div class="link-url-wrapper" title="${art.previewLink}" style="flex: 1; max-width: calc(100% - 32px);">
+                        <div class="link-url-wrapper" title="${previewTextoEsc}" style="flex: 1; max-width: calc(100% - 32px);">
                             <span style="font-size: 0.65rem; background: var(--color-success-bg); color: var(--color-success); padding: 2px 6px; border-radius: 4px; font-weight: 600; margin-right: 0.5rem; white-space: nowrap;">POSTADO</span>
-                            <a href="${art.previewLink}" target="_blank" class="link-url-text" style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${art.previewLink}</a>
+                            <a href="${previewSafe}" target="_blank" rel="noopener noreferrer" class="link-url-text" style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${previewTextoEsc}</a>
                         </div>
-                        <button class="link-copy-btn" data-link="${art.previewLink}" title="Copiar Link Postado" style="flex-shrink: 0;">
+                        <button class="link-copy-btn" data-link="${previewTextoEsc}" title="Copiar Link Postado" style="flex-shrink: 0;">
                             <span class="copy-badge-pop">Copiado!</span>
                             <svg class="svg-icon copy-icon" style="height: 0.95rem; width: 0.95rem;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
@@ -743,7 +808,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         
         try {
-            const resposta = await fetch("/publish", {
+            const resposta = await apiFetch("/publish", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"
@@ -754,13 +819,17 @@ document.addEventListener("DOMContentLoaded", () => {
             const resultado = await resposta.json();
             
             if (resultado.success) {
-                adicionarLogTerminal(`<strong>Sucesso:</strong> ${resultado.message}`, "success");
-                adicionarLogTerminal(`Status do Post no WP: <strong>${resultado.status}</strong>`, "success");
+                adicionarLogTerminal(resultado.message, "success", { prefixo: "Sucesso:" });
+                adicionarLogTerminal(resultado.status, "success", { prefixo: "Status do Post no WP:" });
                 adicionarLogTerminal(`ID do Post Cadastrado: ${resultado.post_id}`, "info");
                 exibirNotificacao(`Artigo cadastrado! ID: ${resultado.post_id}`, "success");
                 
                 if (resultado.link) {
-                    adicionarLogTerminal(`Visualizar post no WordPress: <a href="${resultado.link}" target="_blank" class="console-link">${resultado.link}</a>`, "success");
+                    adicionarLogTerminal("Visualizar post no WordPress: ", "success", {
+                        linkUrl: resultado.link,
+                        linkTexto: resultado.link,
+                        linkClass: "console-link"
+                    });
                 }
 
                 registrarLinkGerado(dados.title, resultado.post_id, resultado.status, resultado.link);
@@ -798,7 +867,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     }
                 }
             } else {
-                adicionarLogTerminal(`<strong>Erro na Integração:</strong> ${resultado.message}`, "error");
+                adicionarLogTerminal(resultado.message, "error", { prefixo: "Erro na Integração:" });
                 exibirNotificacao("Falha ao integrar no WordPress.", "error");
             }
         } catch (erro) {
@@ -863,7 +932,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // Carrega perfis na inicialização e renderiza controles
     async function carregarPerfisSistema() {
         try {
-            const resposta = await fetch("/api/profiles");
+            const resposta = await apiFetch("/api/profiles");
             if (resposta.ok) {
                 const dados = await resposta.json();
                 listaPerfisMemoria = dados.perfis || [];
@@ -920,7 +989,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // 3. Atualizar badge do header
         if (connectionBadge) {
-            const isConfigurado = Boolean(perfil.wp_url && perfil.wp_usuario && perfil.wp_senha_aplicativo);
+            const isConfigurado = Boolean(perfil.wp_url && perfil.wp_usuario && (perfil.possui_senha || perfil.wp_senha_aplicativo));
             if (isConfigurado) {
                 connectionBadge.innerHTML = `
                     <span class="status-badge connected">
@@ -929,7 +998,7 @@ document.addEventListener("DOMContentLoaded", () => {
                             <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
                             <polyline points="22 4 12 14.01 9 11.01"/>
                         </svg>
-                        WordPress Conectado: <strong class="wp-url-text">${perfil.wp_url}</strong>
+                        WordPress Conectado: <strong class="wp-url-text">${escaparHtml(perfil.wp_url)}</strong>
                     </span>
                 `;
             } else {
@@ -956,7 +1025,7 @@ document.addEventListener("DOMContentLoaded", () => {
             exibirNotificacao("Alternando perfil...", "info");
 
             try {
-                const resp = await fetch("/api/profiles/select", {
+                const resp = await apiFetch("/api/profiles/select", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ profile_id: novoId })
@@ -989,10 +1058,14 @@ document.addEventListener("DOMContentLoaded", () => {
             const btnTab = document.createElement("button");
             btnTab.type = "button";
             btnTab.className = `profile-tab-item ${p.id === perfilEditandoId ? 'active' : ''}`;
-            btnTab.innerHTML = `
-                ${p.nome}
-                ${p.id === perfilAtivoIdAtual ? '<span class="badge-active-pill">Ativo</span>' : ''}
-            `;
+            btnTab.appendChild(document.createTextNode(p.nome || ""));
+            if (p.id === perfilAtivoIdAtual) {
+                btnTab.appendChild(document.createTextNode(" "));
+                const badge = document.createElement("span");
+                badge.className = "badge-active-pill";
+                badge.textContent = "Ativo";
+                btnTab.appendChild(badge);
+            }
             btnTab.addEventListener("click", () => {
                 carregarDadosPerfilNoModal(p.id);
             });
@@ -1041,7 +1114,10 @@ document.addEventListener("DOMContentLoaded", () => {
         inputPerfilNome.value = perfil.nome || "";
         inputConfigWpUrl.value = perfil.wp_url || "";
         inputConfigWpUsuario.value = perfil.wp_usuario || "";
-        inputConfigWpSenha.value = perfil.wp_senha_aplicativo || "";
+        inputConfigWpSenha.value = "";
+        inputConfigWpSenha.placeholder = perfil.possui_senha
+            ? "Senha salva no servidor (deixe em branco para manter)"
+            : "xxxx xxxx xxxx xxxx";
         if (switchTemLinhaFina) switchTemLinhaFina.checked = Boolean(perfil.tem_linha_fina);
         if (inputMetaKeyLinhaFina) inputMetaKeyLinhaFina.value = perfil.meta_key_linha_fina || "subtitulo";
         if (switchUsarResumo) switchUsarResumo.checked = Boolean(perfil.usar_resumo);
@@ -1073,7 +1149,7 @@ document.addEventListener("DOMContentLoaded", () => {
         msgStatusConfig.className = "modal-status-msg";
 
         try {
-            const resp = await fetch("/api/profiles");
+            const resp = await apiFetch("/api/profiles");
             if (resp.ok) {
                 const dados = await resp.json();
                 listaPerfisMemoria = dados.perfis || [];
@@ -1107,8 +1183,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const wp_url = inputConfigWpUrl.value.trim();
         const wp_user = inputConfigWpUsuario.value.trim();
         const wp_app_password = inputConfigWpSenha.value.trim();
+        const perfilAtivo = listaPerfisMemoria.find(p => p.id === perfilAtivoIdAtual);
+        const usarSenhaSalva = Boolean(!wp_app_password && perfilAtivo && perfilAtivo.possui_senha && wp_url === perfilAtivo.wp_url);
 
-        if (!wp_url || !wp_user || !wp_app_password) {
+        if (!wp_url || !wp_user || (!wp_app_password && !usarSenhaSalva)) {
             definirStatusModal("Por favor, preencha todos os campos obrigatórios.", "error");
             exibirNotificacao("Credenciais incompletas!", "warning");
             return;
@@ -1124,7 +1202,7 @@ document.addEventListener("DOMContentLoaded", () => {
         adicionarLogTerminal(`Testando autenticação de API com o servidor WP: ${wp_url}`, "info");
 
         try {
-            const resposta = await fetch("/test-connection", {
+            const resposta = await apiFetch("/test-connection", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ wp_url, wp_user, wp_app_password })
@@ -1134,11 +1212,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
             if (resposta.ok && resultado.success) {
                 definirStatusModal(resultado.message, "success");
-                adicionarLogTerminal(`<strong>Conexão Testada:</strong> ${resultado.message}`, "success");
+                adicionarLogTerminal(resultado.message, "success", { prefixo: "Conexão Testada:" });
                 exibirNotificacao("Conexão com WordPress bem-sucedida!", "success");
             } else {
                 definirStatusModal(resultado.message, "error");
-                adicionarLogTerminal(`<strong>Falha no Teste:</strong> ${resultado.message}`, "error");
+                adicionarLogTerminal(resultado.message, "error", { prefixo: "Falha no Teste:" });
                 exibirNotificacao("Falha na autenticação do WP.", "error");
             }
         } catch (err) {
@@ -1173,7 +1251,7 @@ document.addEventListener("DOMContentLoaded", () => {
         definirStatusModal("Salvando perfil...", "info");
 
         try {
-            const resposta = await fetch("/api/profiles/save", {
+            const resposta = await apiFetch("/api/profiles/save", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1192,7 +1270,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const resultado = await resposta.json();
 
             if (resposta.ok && resultado.success) {
-                adicionarLogTerminal(`<strong>Perfil Salvo:</strong> ${resultado.message}`, "success");
+                adicionarLogTerminal(resultado.message, "success", { prefixo: "Perfil Salvo:" });
                 exibirNotificacao("Perfil salvo com sucesso!", "success");
 
                 await carregarPerfisSistema();
@@ -1223,7 +1301,7 @@ document.addEventListener("DOMContentLoaded", () => {
             definirStatusModal("Ativando perfil...", "info");
 
             try {
-                const resp = await fetch("/api/profiles/select", {
+                const resp = await apiFetch("/api/profiles/select", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ profile_id: perfilEditandoId })
@@ -1263,7 +1341,7 @@ document.addEventListener("DOMContentLoaded", () => {
             definirStatusModal("Excluindo perfil...", "info");
 
             try {
-                const resp = await fetch(`/api/profiles/${encodeURIComponent(perfilEditandoId)}`, {
+                const resp = await apiFetch(`/api/profiles/${encodeURIComponent(perfilEditandoId)}`, {
                     method: "DELETE"
                 });
                 const res = await resp.json();
@@ -1380,7 +1458,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 entradaTitulo.dispatchEvent(new Event("input"));
                 renderizarLivePreview();
 
-                adicionarLogTerminal(`<strong>Sucesso:</strong> Artigo '${parseado.title}' importado com sucesso do arquivo JSON!`, "success");
+                adicionarLogTerminal(`Artigo '${parseado.title}' importado com sucesso do arquivo JSON!`, "success", { prefixo: "Sucesso:" });
                 exibirNotificacao("Artigo importado com sucesso!", "success");
             } catch (err) {
                 adicionarLogTerminal(`Erro crítico ao analisar o arquivo JSON: ${err.message}`, "error");
@@ -1420,7 +1498,7 @@ document.addEventListener("DOMContentLoaded", () => {
         
         try {
             const url = forcar ? "/wp-categories?refresh=1" : "/wp-categories";
-            const resposta = await fetch(url);
+            const resposta = await apiFetch(url);
             if (!resposta.ok) throw new Error("Falha HTTP");
             
             const categorias = await resposta.json();
@@ -1544,20 +1622,38 @@ document.addEventListener("DOMContentLoaded", () => {
         const limite = Math.max(titulosLoteParseados.length, horariosLoteParseados.length);
         
         for (let i = 0; i < limite; i++) {
-            const titulo = titulosLoteParseados[i] || `<span style="color: var(--color-danger); font-style: italic;">[Faltando título para o horário ${i+1}]</span>`;
-            const horario = horariosLoteParseados[i] || '<span style="color: var(--color-danger); font-style: italic;">[HH:MM]</span>';
-            
+            const tituloVal = titulosLoteParseados[i];
+            const horarioVal = horariosLoteParseados[i];
+
             const item = document.createElement("div");
             item.className = "bulk-preview-item";
-            
+
             const spanTitulo = document.createElement("span");
             spanTitulo.className = "preview-title";
-            spanTitulo.innerHTML = titulo;
-            
+            if (tituloVal) {
+                spanTitulo.textContent = tituloVal;
+            } else {
+                const faltaTitulo = document.createElement("span");
+                faltaTitulo.style.color = "var(--color-danger)";
+                faltaTitulo.style.fontStyle = "italic";
+                faltaTitulo.textContent = `[Faltando título para o horário ${i + 1}]`;
+                spanTitulo.appendChild(faltaTitulo);
+            }
+
             const spanData = document.createElement("span");
             spanData.className = "preview-date";
-            spanData.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="svg-icon align-middle mr-1" style="height: 0.95rem; width: 0.95rem;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> ${formatarDataAmigavel(dataBaseValor)} às ${horario}`;
-            
+            spanData.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="svg-icon align-middle mr-1" style="height: 0.95rem; width: 0.95rem;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`;
+            spanData.appendChild(document.createTextNode(` ${formatarDataAmigavel(dataBaseValor)} às `));
+            if (horarioVal) {
+                spanData.appendChild(document.createTextNode(horarioVal));
+            } else {
+                const faltaHora = document.createElement("span");
+                faltaHora.style.color = "var(--color-danger)";
+                faltaHora.style.fontStyle = "italic";
+                faltaHora.textContent = "[HH:MM]";
+                spanData.appendChild(faltaHora);
+            }
+
             item.appendChild(spanTitulo);
             item.appendChild(spanData);
             listaPreviaLote.appendChild(item);
@@ -2195,14 +2291,15 @@ document.addEventListener("DOMContentLoaded", () => {
             let individualRowsHtml = "";
             loteImagens.forEach(img => {
                 const urlImg = URL.createObjectURL(img);
+                const nomeEsc = escaparHtml(img.name);
                 individualRowsHtml += `
                     <div class="lote-indiv-row">
                         <div class="lote-indiv-thumb-wrapper">
                             <img src="${urlImg}" class="lote-thumbnail">
-                            <span class="lote-thumb-name" title="${img.name}">${img.name}</span>
+                            <span class="lote-thumb-name" title="${nomeEsc}">${nomeEsc}</span>
                         </div>
                         <div class="form-group lote-caption-textarea-group">
-                            <textarea class="lote-caption-indiv input-premium" data-img-name="${img.name}" placeholder="Legenda e Descrição para esta imagem"></textarea>
+                            <textarea class="lote-caption-indiv input-premium" data-img-name="${nomeEsc}" placeholder="Legenda e Descrição para esta imagem"></textarea>
                         </div>
                     </div>
                 `;
@@ -2212,8 +2309,9 @@ document.addEventListener("DOMContentLoaded", () => {
             let stackedThumbsHtml = "";
             loteImagens.forEach((img, thumbIdx) => {
                 const urlImg = URL.createObjectURL(img);
+                const nomeEsc = escaparHtml(img.name);
                 stackedThumbsHtml += `
-                    <div class="lote-thumb-stacked-wrapper" style="z-index: ${loteImagens.length - thumbIdx}; transform: rotate(${(thumbIdx % 2 === 0 ? -1 : 1) * (thumbIdx * 4 - 3)}deg);" title="${img.name}">
+                    <div class="lote-thumb-stacked-wrapper" style="z-index: ${loteImagens.length - thumbIdx}; transform: rotate(${(thumbIdx % 2 === 0 ? -1 : 1) * (thumbIdx * 4 - 3)}deg);" title="${nomeEsc}">
                         <img src="${urlImg}" class="lote-thumbnail">
                     </div>
                 `;
@@ -2228,7 +2326,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     <!-- Título acima de tudo -->
                     <div class="form-group" style="margin-bottom: 0.75rem;">
                         <label style="font-size: 0.7rem; font-weight: 700; color: var(--text-muted); display: block; margin-bottom: 0.35rem;">Título / Texto Alternativo (Todo o Lote)</label>
-                        <input type="text" class="lote-title-alt input-premium" placeholder="Título e Alt Text das imagens do lote" value="${(batchTitlesList[idx] || '').replace(/"/g, '&quot;')}" style="height: 2.85rem; font-size: 0.85rem;">
+                        <input type="text" class="lote-title-alt input-premium" placeholder="Título e Alt Text das imagens do lote" value="${escaparHtml(batchTitlesList[idx] || '')}" style="height: 2.85rem; font-size: 0.85rem;">
                     </div>
                     
                     <!-- Seletor segmentado de modo de legenda -->
@@ -2495,7 +2593,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
                     adicionarLogTerminal(`[Lote ${l + 1}/${lotes.length}] Enviando imagem "${arquivo.name}" (${imgIdx + 1}/${loteImagens.length})...`, "warning");
                     try {
-                        const resposta = await fetch("/upload-media", {
+                        const resposta = await apiFetch("/upload-media", {
                             method: "POST",
                             body: formData
                         });
@@ -2504,12 +2602,17 @@ document.addEventListener("DOMContentLoaded", () => {
                         
                         if (resultado.success) {
                             imagensEnviadasComSucesso++;
-                            adicionarLogTerminal(`✓ <strong>Sucesso:</strong> "${arquivo.name}" enviado. ID: ${resultado.media_id}. URL: <a href="${resultado.media_url}" target="_blank" style="color: var(--color-success); text-decoration: underline;">${resultado.media_url}</a>`, "success");
+                            adicionarLogTerminal(`"${arquivo.name}" enviado. ID: ${resultado.media_id}. URL: `, "success", {
+                                prefixo: "✓ Sucesso:",
+                                linkUrl: resultado.media_url,
+                                linkTexto: resultado.media_url,
+                                linkStyle: "color: var(--color-success); text-decoration: underline;"
+                            });
                         } else {
-                            adicionarLogTerminal(`✗ <strong>Erro ao enviar "${arquivo.name}":</strong> ${resultado.message}`, "error");
+                            adicionarLogTerminal(resultado.message, "error", { prefixo: `✗ Erro ao enviar "${arquivo.name}":` });
                         }
                     } catch (err) {
-                        adicionarLogTerminal(`✗ <strong>Erro de conexão ao enviar "${arquivo.name}":</strong> ${err.message}`, "error");
+                        adicionarLogTerminal(err.message, "error", { prefixo: `✗ Erro de conexão ao enviar "${arquivo.name}":` });
                     }
                 }
             }
@@ -2525,7 +2628,7 @@ document.addEventListener("DOMContentLoaded", () => {
             btnText.classList.remove("hidden");
 
             // Exibir resumo
-            adicionarLogTerminal(`<strong>Concluído!</strong> ${imagensEnviadasComSucesso} de ${totalImagens} imagens enviadas com sucesso para a biblioteca do WordPress.`, "success");
+            adicionarLogTerminal(`${imagensEnviadasComSucesso} de ${totalImagens} imagens enviadas com sucesso para a biblioteca do WordPress.`, "success", { prefixo: "Concluído!" });
             exibirNotificacao(`${imagensEnviadasComSucesso}/${totalImagens} mídias enviadas!`, "success");
 
             // Limpar fila e re-renderizar em caso de sucesso total
@@ -2569,7 +2672,7 @@ document.addEventListener("DOMContentLoaded", () => {
             adicionarLogTerminal(`Iniciando extração em lote para ${urlsRaw.length} itens...`, "info");
             
             try {
-                const response = await fetch("/extract-urls", {
+                const response = await apiFetch("/extract-urls", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -2588,7 +2691,9 @@ document.addEventListener("DOMContentLoaded", () => {
                             const tr = document.createElement("tr");
                             
                             const tdId = document.createElement("td");
-                            tdId.innerHTML = `<strong>${res.id}</strong>`;
+                            const strongId = document.createElement("strong");
+                            strongId.textContent = String(res.id ?? "");
+                            tdId.appendChild(strongId);
                             
                             const tdTitulo = document.createElement("td");
                             tdTitulo.textContent = res.titulo || "Desconhecido";
@@ -2597,11 +2702,20 @@ document.addEventListener("DOMContentLoaded", () => {
                             let badgeClass = "badge-blue";
                             if (res.status === "Publicado") badgeClass = "badge-green";
                             if (res.status === "Erro") badgeClass = "badge-red";
-                            tdStatus.innerHTML = `<span class="badge ${badgeClass}">${res.status}</span>`;
+                            const spanBadge = document.createElement("span");
+                            spanBadge.className = `badge ${badgeClass}`;
+                            spanBadge.textContent = String(res.status ?? "");
+                            tdStatus.appendChild(spanBadge);
                             
                             const tdLink = document.createElement("td");
                             if (res.link_final) {
-                                tdLink.innerHTML = `<a href="${res.link_final}" target="_blank" class="link-copiavel">${res.link_final}</a>`;
+                                const linkEl = document.createElement("a");
+                                linkEl.href = sanitizarUrlSegura(res.link_final);
+                                linkEl.target = "_blank";
+                                linkEl.rel = "noopener noreferrer";
+                                linkEl.className = "link-copiavel";
+                                linkEl.textContent = res.link_final;
+                                tdLink.appendChild(linkEl);
                             } else {
                                 tdLink.textContent = "-";
                             }

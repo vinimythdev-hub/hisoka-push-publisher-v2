@@ -12,12 +12,44 @@ import cloudscraper
 import requests
 import xmlrpc.client
 
+Image.MAX_IMAGE_PIXELS = 25_000_000
+_MAX_IMAGE_PIXELS = 25_000_000
+_FORMATOS_IMAGEM_PERMITIDOS = frozenset({"JPEG", "PNG", "GIF", "BMP", "WEBP", "TIFF"})
+_MAX_HTML_CHARS = 2_000_000
+_MAX_TAG_SCAN_LEN = 16_384
+_MAX_TERMOS_POR_POST = 50
+
+
+class _TimeoutTransport(xmlrpc.client.Transport):
+    def __init__(self, timeout=20, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.timeout = timeout
+
+    def make_connection(self, host):
+        conn = super().make_connection(host)
+        conn.timeout = self.timeout
+        return conn
+
+
+class _TimeoutSafeTransport(xmlrpc.client.SafeTransport):
+    def __init__(self, timeout=20, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.timeout = timeout
+
+    def make_connection(self, host):
+        conn = super().make_connection(host)
+        conn.timeout = self.timeout
+        return conn
+
+
 def criar_novo_scraper():
-    return cloudscraper.create_scraper(browser={
+    scraper = cloudscraper.create_scraper(browser={
         'browser': 'chrome',
         'platform': 'windows',
         'desktop': True
     })
+    scraper.trust_env = False
+    return scraper
 
 # Instancia global stealth do cloudscraper para reutilização de cookies e bypass de Cloudflare
 _scraper = criar_novo_scraper()
@@ -25,13 +57,16 @@ _scraper = criar_novo_scraper()
 def executar_requisicao_wp(metodo, url, retentativas=3, **kwargs):
     """
     Executa requisições HTTP para o WordPress com resiliência.
-    Trata erros de SSL (SSLEOFError), desconexões por timeout de Keep-Alive e renova
-    a sessão HTTP em caso de queda de conexão/socket reutilizado.
+    Valida o destino contra SSRF e trata erros de SSL/Keep-Alive.
     """
     global _scraper
-    
+
+    url_valida, msg_url = configuracao.validar_url_wordpress(url, resolver_dns=True)
+    if not url_valida:
+        raise ValueError(msg_url)
+
     files_orig = kwargs.get('files')
-    
+
     for tentativa in range(1, retentativas + 1):
         try:
             if tentativa > 1 and files_orig:
@@ -47,10 +82,13 @@ def executar_requisicao_wp(metodo, url, retentativas=3, **kwargs):
                 resposta = _scraper.post(url, **kwargs)
             else:
                 resposta = _scraper.request(metodo, url, **kwargs)
-                
+
             return resposta
         except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-            logging.warning(f"[WP REST API] Queda de conexão/SSL na tentativa {tentativa}/{retentativas} ({url}): {str(e)}")
+            logging.warning(
+                f"[WP REST API] Queda de conexão/SSL na tentativa {tentativa}/{retentativas} "
+                f"({configuracao.sanitizar_log(url)}): {configuracao.sanitizar_log(e)}"
+            )
             if tentativa < retentativas:
                 try:
                     _scraper = criar_novo_scraper()
@@ -146,7 +184,7 @@ def sincronizar_cache_termos(forcar=False):
         except Exception:
             pass
 
-    logging.info(f"[WP Cache] Sincronizando categorias do WordPress para perfil '{configuracao.PERFIL_ATIVO_ID}' ({configuracao.WP_URL})...")
+    logging.info(f"[WP Cache] Sincronizando categorias do WordPress para perfil '{configuracao.sanitizar_log(configuracao.PERFIL_ATIVO_ID)}' ({configuracao.sanitizar_log(configuracao.WP_URL)})...")
     auth = HTTPBasicAuth(configuracao.WP_USUARIO, configuracao.WP_SENHA_APLICATIVO)
     
     # Sincronizar apenas Categorias
@@ -191,12 +229,12 @@ def obter_ou_criar_tags(nomes_tags):
         key = nome_tag.lower()
         if key in cache["tags"]:
             tag_id = cache["tags"][key]["id"]
-            logging.info(f"[Cache HIT] Tag '{nome_tag}' encontrada localmente (ID: {tag_id})")
+            logging.info(f"[Cache HIT] Tag '{configuracao.sanitizar_log(nome_tag)}' encontrada localmente (ID: {tag_id})")
             ids_tags.append(tag_id)
         else:
             try:
                 aplicar_rate_limit_humano(0.5, 1.0)
-                logging.info(f"[Cache MISS] Tag '{nome_tag}' não encontrada no cache. Criando no WordPress...")
+                logging.info(f"[Cache MISS] Tag '{configuracao.sanitizar_log(nome_tag)}' não encontrada no cache. Criando no WordPress...")
                 resposta_criacao = executar_requisicao_wp(
                     "POST",
                     f"{configuracao.WP_URL.rstrip('/')}/wp-json/wp/v2/tags",
@@ -210,7 +248,7 @@ def obter_ou_criar_tags(nomes_tags):
                     tag_id = nova_tag["id"]
                     cache["tags"][key] = {"id": tag_id, "name": nome_tag}
                     salvar_cache_local(cache)
-                    logging.info(f"Tag '{nome_tag}' criada com sucesso! (ID: {tag_id})")
+                    logging.info(f"Tag '{configuracao.sanitizar_log(nome_tag)}' criada com sucesso! (ID: {tag_id})")
                     ids_tags.append(tag_id)
                 elif resposta_criacao.status_code == 400 and "term_exists" in resposta_criacao.text:
                     res_json = resposta_criacao.json()
@@ -220,9 +258,9 @@ def obter_ou_criar_tags(nomes_tags):
                         salvar_cache_local(cache)
                         ids_tags.append(existing_id)
                 else:
-                    logging.error(f"Falha ao criar tag '{nome_tag}': {resposta_criacao.text}")
+                    logging.error(f"Falha ao criar tag '{configuracao.sanitizar_log(nome_tag)}': {configuracao.sanitizar_log(resposta_criacao.text[:200])}")
             except Exception as e:
-                logging.error(f"Erro ao processar tag '{nome_tag}': {str(e)}")
+                logging.error(f"Erro ao processar tag '{configuracao.sanitizar_log(nome_tag)}': {configuracao.sanitizar_log(e)}")
             
     return ids_tags
 
@@ -246,12 +284,12 @@ def obter_ou_criar_categorias(nomes_categorias):
         key = nome_categoria.lower()
         if key in cache["categories"]:
             cat_id = cache["categories"][key]["id"]
-            logging.info(f"[Cache HIT] Categoria '{nome_categoria}' encontrada localmente (ID: {cat_id})")
+            logging.info(f"[Cache HIT] Categoria '{configuracao.sanitizar_log(nome_categoria)}' encontrada localmente (ID: {cat_id})")
             ids_categorias.append(cat_id)
         else:
             try:
                 aplicar_rate_limit_humano(0.5, 1.0)
-                logging.info(f"[Cache MISS] Categoria '{nome_categoria}' não encontrada no cache. Criando no WordPress...")
+                logging.info(f"[Cache MISS] Categoria '{configuracao.sanitizar_log(nome_categoria)}' não encontrada no cache. Criando no WordPress...")
                 resposta_criacao = executar_requisicao_wp(
                     "POST",
                     f"{configuracao.WP_URL.rstrip('/')}/wp-json/wp/v2/categories",
@@ -265,7 +303,7 @@ def obter_ou_criar_categorias(nomes_categorias):
                     cat_id = nova_cat["id"]
                     cache["categories"][key] = {"id": cat_id, "name": nome_categoria}
                     salvar_cache_local(cache)
-                    logging.info(f"Categoria '{nome_categoria}' criada com sucesso! (ID: {cat_id})")
+                    logging.info(f"Categoria '{configuracao.sanitizar_log(nome_categoria)}' criada com sucesso! (ID: {cat_id})")
                     ids_categorias.append(cat_id)
                 elif resposta_criacao.status_code == 400 and "term_exists" in resposta_criacao.text:
                     res_json = resposta_criacao.json()
@@ -275,9 +313,9 @@ def obter_ou_criar_categorias(nomes_categorias):
                         salvar_cache_local(cache)
                         ids_categorias.append(existing_id)
                 else:
-                    logging.error(f"Falha ao criar categoria '{nome_categoria}': {resposta_criacao.text}")
+                    logging.error(f"Falha ao criar categoria '{configuracao.sanitizar_log(nome_categoria)}': {configuracao.sanitizar_log(resposta_criacao.text[:200])}")
             except Exception as e:
-                logging.error(f"Erro ao processar categoria '{nome_categoria}': {str(e)}")
+                logging.error(f"Erro ao processar categoria '{configuracao.sanitizar_log(nome_categoria)}': {configuracao.sanitizar_log(e)}")
             
     return ids_categorias
 
@@ -292,23 +330,36 @@ def buscar_todas_categorias(forcar=False):
 
 def testar_conexao_wordpress(url, usuario, senha):
     """
-    Realiza teste de conexão sem salvar na memória.
+    Realiza teste de conexão sem salvar na memória, validando o destino e bloqueando redirects.
     """
+    url_valida, msg_url = configuracao.validar_url_wordpress(url, resolver_dns=True)
+    if not url_valida:
+        return False, msg_url
+
     auth = HTTPBasicAuth(usuario, senha)
     url_teste = f"{url.rstrip('/')}/wp-json/wp/v2/users/me"
-    
+
     try:
-        resposta = executar_requisicao_wp("GET", url_teste, auth=auth, headers=obter_cabecalhos_stealth(), timeout=15)
+        resposta = executar_requisicao_wp(
+            "GET",
+            url_teste,
+            auth=auth,
+            headers=obter_cabecalhos_stealth(),
+            timeout=15,
+            allow_redirects=False,
+        )
         if resposta.status_code == 200:
             dados_usuario = resposta.json()
             nome_usuario = dados_usuario.get("name", usuario)
             return True, f"Conexão bem-sucedida! Autenticado como '{nome_usuario}'."
         elif resposta.status_code == 401:
             return False, "Não autorizado. Verifique o Usuário e a Senha de Aplicativo."
+        elif 300 <= resposta.status_code < 400:
+            return False, f"Redirecionamento bloqueado pelo teste de conexão (Status {resposta.status_code})."
         else:
-            return False, f"Resposta do WordPress (Status {resposta.status_code}): {resposta.text[:200]}"
+            return False, f"Resposta do WordPress (Status {resposta.status_code}): {configuracao.sanitizar_log(resposta.text[:200])}"
     except Exception as e:
-        return False, f"Falha de conexão física com o host: {str(e)}"
+        return False, f"Falha de conexão física com o host: {configuracao.sanitizar_log(e)}"
 
 _YOUTUBE_EMBED_RE = re.compile(
     r'^(?:<p\s*[^>]*>)?\s*(https?://(?:www\.)?(?:youtube\.com/watch\?v=|youtu\.be/)[^\s<">]+)\s*(?:</p>)?$',
@@ -335,11 +386,11 @@ _TOP_LEVEL_BLOCK_TAGS = frozenset(_GUTENBERG_BLOCK_MAP.keys()) | {'div', 'iframe
 
 
 def _fim_da_tag(html, pos):
-    """Retorna o índice logo após '>' da tag iniciada em pos, respeitando aspas."""
-    n = len(html)
+    """Retorna o índice logo após '>' da tag iniciada em pos, respeitando aspas e limite O(1) por tag."""
+    limite = min(len(html), pos + _MAX_TAG_SCAN_LEN)
     i = pos + 1
     quote = None
-    while i < n:
+    while i < limite:
         ch = html[i]
         if quote:
             if ch == quote:
@@ -429,15 +480,18 @@ def _converter_segmento_html(conteudo):
         info_tag = _eh_tag_bloco_abertura(conteudo, pos)
         if not info_tag:
             cursor = pos + 1
-            while cursor < n:
-                lt = conteudo.find('<', cursor)
-                if lt == -1:
-                    cursor = n
-                    break
-                if _eh_tag_bloco_abertura(conteudo, lt):
-                    cursor = lt
-                    break
-                cursor = lt + 1
+            if conteudo.find('>', pos) == -1:
+                cursor = n
+            else:
+                while cursor < n:
+                    lt = conteudo.find('<', cursor)
+                    if lt == -1:
+                        cursor = n
+                        break
+                    if _eh_tag_bloco_abertura(conteudo, lt):
+                        cursor = lt
+                        break
+                    cursor = lt + 1
 
             trecho = conteudo[pos:cursor].strip()
             if trecho:
@@ -506,6 +560,30 @@ def _converter_segmento_html(conteudo):
     return blocos
 
 
+def _remover_comentarios_nao_wp(html):
+    """Remove comentários HTML comuns em tempo linear O(N), preservando marcações wp:."""
+    if '<!--' not in html or '-->' not in html:
+        return html
+    partes = []
+    pos = 0
+    n = len(html)
+    while pos < n:
+        start = html.find('<!--', pos)
+        if start == -1:
+            partes.append(html[pos:])
+            break
+        end = html.find('-->', start + 4)
+        if end == -1:
+            partes.append(html[pos:])
+            break
+        partes.append(html[pos:start])
+        trecho = html[start:end + 3]
+        if re.match(r'^<!--\s*/?wp:', trecho):
+            partes.append(trecho)
+        pos = end + 3
+    return ''.join(partes)
+
+
 def converter_para_gutenberg(html):
     """
     Converte HTML puro em blocos Gutenberg do WordPress, preservando blocos
@@ -514,6 +592,9 @@ def converter_para_gutenberg(html):
     if not html:
         return ""
 
+    if len(html) > _MAX_HTML_CHARS:
+        raise ValueError("Conteúdo HTML excede o tamanho máximo permitido.")
+
     gutenberg_pattern = re.compile(
         r'<!--\s*wp:(?P<name>[\w\-]+(?:/[\w\-]+)?)(?:\s+[^>]*)?-->.*?<!--\s*/wp:(?P=name)\s*-->|'
         r'<!--\s*wp:[\w\-]+(?:/[\w\-]+)?(?:\s+[^>]*)?/-->',
@@ -521,22 +602,25 @@ def converter_para_gutenberg(html):
     )
 
     segmentos = []
-    last_idx = 0
-    for match in gutenberg_pattern.finditer(html):
-        start, end = match.span()
-        if start > last_idx:
-            segmentos.append((html[last_idx:start], False))
-        segmentos.append((html[start:end], True))
-        last_idx = end
-    if last_idx < len(html):
-        segmentos.append((html[last_idx:], False))
+    if '<!--' in html and '-->' in html:
+        last_idx = 0
+        for match in gutenberg_pattern.finditer(html):
+            start, end = match.span()
+            if start > last_idx:
+                segmentos.append((html[last_idx:start], False))
+            segmentos.append((html[start:end], True))
+            last_idx = end
+        if last_idx < len(html):
+            segmentos.append((html[last_idx:], False))
+    else:
+        segmentos.append((html, False))
 
     blocos_resultado = []
     for conteudo, eh_preservado in segmentos:
         if eh_preservado:
             blocos_resultado.append(conteudo.strip())
         else:
-            conteudo_limpo = re.sub(r'<!--(?!\s*/?wp:).*?-->', '', conteudo, flags=re.DOTALL)
+            conteudo_limpo = _remover_comentarios_nao_wp(conteudo)
             blocos_resultado.extend(_converter_segmento_html(conteudo_limpo))
 
     return '\n\n'.join(blocos_resultado)
@@ -594,8 +678,8 @@ def cadastrar_post(dados, rate_limit=True):
     slug = dados.get("slug", "").strip()
     conteudo = dados.get("content", "").strip()
     conteudo = converter_para_gutenberg(conteudo)
-    tags_raw = dados.get("tags", [])
-    categorias_raw = dados.get("categories", [])
+    tags_raw = list(dados.get("tags", []) or [])[:_MAX_TERMOS_POR_POST]
+    categorias_raw = list(dados.get("categories", []) or [])[:_MAX_TERMOS_POR_POST]
     meta_desc = dados.get("meta_description", "").strip()
     palavra_chave = dados.get("focus_keyword", "").strip()
     data_agendamento = dados.get("schedule_datetime", "").strip()
@@ -636,7 +720,11 @@ def cadastrar_post(dados, rate_limit=True):
     # --- Estratégia 1: Publicação via XML-RPC (Garante metadados de SEO de Yoast/RankMath/AIOSEO) ---
     try:
         url_xmlrpc = f"{configuracao.WP_URL.rstrip('/')}/xmlrpc.php"
-        servidor = xmlrpc.client.ServerProxy(url_xmlrpc)
+        url_valida, msg_url = configuracao.validar_url_wordpress(url_xmlrpc, resolver_dns=True)
+        if not url_valida:
+            return False, msg_url, None, None, None
+        transporte = _TimeoutSafeTransport(timeout=20) if url_xmlrpc.lower().startswith("https://") else _TimeoutTransport(timeout=20)
+        servidor = xmlrpc.client.ServerProxy(url_xmlrpc, transport=transporte)
 
         status_xmlrpc = "publish"
         dt_xmlrpc = None
@@ -701,7 +789,7 @@ def cadastrar_post(dados, rate_limit=True):
             dados_post_xmlrpc['post_thumbnail'] = featured_media_id
             custom_fields.append({'key': '_thumbnail_id', 'value': str(featured_media_id)})
 
-        logging.info(f"[XML-RPC] Enviando artigo '{titulo}' via XML-RPC...")
+        logging.info(f"[XML-RPC] Enviando artigo '{configuracao.sanitizar_log(titulo)}' via XML-RPC...")
         post_id_xmlrpc = servidor.wp.newPost(0, configuracao.WP_USUARIO, configuracao.WP_SENHA_APLICATIVO, dados_post_xmlrpc)
 
         if post_id_xmlrpc:
@@ -720,11 +808,11 @@ def cadastrar_post(dados, rate_limit=True):
                 if link_previsto:
                     link_final = link_previsto
 
-            logging.info(f"Artigo '{titulo}' publicado com sucesso via XML-RPC! ID: {post_id}")
+            logging.info(f"Artigo '{configuracao.sanitizar_log(titulo)}' publicado com sucesso via XML-RPC! ID: {post_id}")
             return True, f"Artigo '{titulo}' cadastrado com sucesso via XML-RPC!", post_id, status_pt, link_final
 
     except Exception as xmlrpc_err:
-        logging.warning(f"[XML-RPC] Indisponível ou bloqueado no servidor ({str(xmlrpc_err)}). Acionando fallback REST API...")
+        logging.warning(f"[XML-RPC] Indisponível ou bloqueado no servidor ({configuracao.sanitizar_log(xmlrpc_err)}). Acionando fallback REST API...")
 
     # --- Estratégia 2: Fallback REST API ---
     ids_tags = obter_ou_criar_tags(tags_raw)
@@ -800,7 +888,7 @@ def cadastrar_post(dados, rate_limit=True):
     url_posts = f"{configuracao.WP_URL.rstrip('/')}/wp-json/wp/v2/posts"
 
     try:
-        logging.info(f"[WordPress REST API] Enviando artigo '{titulo}' em requisição única...")
+        logging.info(f"[WordPress REST API] Enviando artigo '{configuracao.sanitizar_log(titulo)}' em requisição única...")
         resposta = executar_requisicao_wp("POST", url_posts, auth=auth, headers=obter_cabecalhos_stealth(), json=payload, timeout=20)
 
         if resposta.status_code in [200, 201]:
@@ -815,7 +903,7 @@ def cadastrar_post(dados, rate_limit=True):
                 if link_previsto:
                     link_final = link_previsto
 
-            logging.info(f"Artigo '{titulo}' cadastrado com sucesso! ID: {dados_retorno.get('id')}")
+            logging.info(f"Artigo '{configuracao.sanitizar_log(titulo)}' cadastrado com sucesso! ID: {dados_retorno.get('id')}")
             return True, f"Artigo '{titulo}' cadastrado com sucesso!", dados_retorno.get("id"), status_pt, link_final
 
         elif resposta.status_code in [429, 500, 502, 503, 504]:
@@ -864,85 +952,97 @@ def verificar_slug_existente(slug):
                 return False, "", True
             return False, "", True
         else:
-            logging.warning(f"Erro ao verificar slug na REST API ({resposta.status_code}): {resposta.text}")
+            logging.warning(f"Erro ao verificar slug na REST API ({resposta.status_code}): {configuracao.sanitizar_log(resposta.text[:200])}")
             return False, "", True
     except Exception as e:
         logging.error(f"Erro de conexão ao verificar slug: {str(e)}")
         return False, "", True
 
-def converter_imagem_para_jpg(bytes_arquivo, nome_arquivo, mime_type, qualidade=85, dimensoes=(1200, 720)):
-    """
-    Converte os bytes de qualquer imagem (JPG, PNG, GIF, BMP, WebP, etc.) para o formato JPG,
-    garantindo o redimensionamento/corte proporcional para 1200x720 por padrão.
-    Preenche transparências (PNG/GIF) com fundo branco sólido (#ffffff) para evitar artefatos pretos.
-    Retorna (bytes_jpg, novo_nome_arquivo, novo_mime_type)
-    """
+def _sanitizar_nome_imagem(nome_arquivo, extensao):
+    """Sanitize uploaded image filename and force safe extension."""
+    base_bruta = os.path.basename(nome_arquivo or "imagem")
+    base_sem_ext = os.path.splitext(base_bruta)[0]
+    base_limpa = re.sub(r"[^a-zA-Z0-9._-]+", "-", base_sem_ext).strip(".-") or "imagem"
+    return f"{base_limpa[:80]}.{extensao}"
+
+
+def _abrir_imagem_segura(bytes_arquivo):
+    """Open and validate image bytes with format allowlist and pixel limit."""
+    if not bytes_arquivo:
+        raise ValueError("Arquivo de imagem vazio.")
+
     try:
         img = Image.open(BytesIO(bytes_arquivo))
-        
-        # Tratar transparência preenchendo com fundo branco sólido
-        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-            img_rgba = img.convert("RGBA")
-            fundo_branco = Image.new("RGBA", img_rgba.size, (255, 255, 255, 255))
-            img_composta = Image.alpha_composite(fundo_branco, img_rgba)
-            img = img_composta.convert("RGB")
+        if img.format not in _FORMATOS_IMAGEM_PERMITIDOS:
+            raise ValueError(f"Formato de imagem não permitido: {img.format}")
+        largura, altura = img.size
+        if largura <= 0 or altura <= 0 or (largura * altura) > _MAX_IMAGE_PIXELS:
+            raise ValueError("Dimensões de imagem inválidas ou acima do limite permitido.")
+        img.load()
+        return img
+    except Image.DecompressionBombError as e:
+        raise ValueError("Imagem excede o limite seguro de pixels.") from e
+
+
+def _reencodar_imagem(bytes_arquivo, nome_arquivo, formato_destino, extensao, mime_destino, qualidade=85, dimensoes=(1200, 720)):
+    """Decode, validate, resize, and re-encode image bytes failing closed on invalid input."""
+    img = _abrir_imagem_segura(bytes_arquivo)
+    try:
+        tem_alfa = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+        if formato_destino == "JPEG":
+            if tem_alfa:
+                img_rgba = img.convert("RGBA")
+                fundo_branco = Image.new("RGBA", img_rgba.size, (255, 255, 255, 255))
+                img = Image.alpha_composite(fundo_branco, img_rgba).convert("RGB")
+            else:
+                img = img.convert("RGB")
         else:
-            img = img.convert("RGB")
-            
+            img = img.convert("RGBA" if tem_alfa else "RGB")
+
         if dimensoes:
             img = ImageOps.fit(img, dimensoes, method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
-            
+
         output = BytesIO()
-        img.save(output, format="JPEG", quality=qualidade, optimize=True)
-        bytes_jpg = output.getvalue()
-        
-        base_name = os.path.splitext(nome_arquivo)[0]
-        novo_nome = f"{base_name}.jpg"
-        
+        img.save(output, format=formato_destino, quality=qualidade, optimize=True)
+        bytes_convertidos = output.getvalue()
+        novo_nome = _sanitizar_nome_imagem(nome_arquivo, extensao)
+
         tamanho_orig = len(bytes_arquivo)
-        tamanho_novo = len(bytes_jpg)
+        tamanho_novo = len(bytes_convertidos)
         reducao = ((tamanho_orig - tamanho_novo) / tamanho_orig * 100) if tamanho_orig > 0 else 0
-        
-        logging.info(f"[JPG Converter] Imagem '{nome_arquivo}' ({tamanho_orig} bytes) convertida para '{novo_nome}' ({tamanho_novo} bytes) - Dimensões: {img.size[0]}x{img.size[1]} - Variação: {reducao:.1f}%")
-        return bytes_jpg, novo_nome, "image/jpeg"
+        logging.info(
+            f"[{formato_destino} Converter] Imagem '{configuracao.sanitizar_log(nome_arquivo)}' "
+            f"({tamanho_orig} bytes) -> '{novo_nome}' ({tamanho_novo} bytes) "
+            f"({img.size[0]}x{img.size[1]}, variação: {reducao:.1f}%)"
+        )
+        return bytes_convertidos, novo_nome, mime_destino
+    finally:
+        img.close()
+
+
+def converter_imagem_para_jpg(bytes_arquivo, nome_arquivo, mime_type, qualidade=85, dimensoes=(1200, 720)):
+    """
+    Converte os bytes de qualquer imagem permitida para JPG (1200x720 por padrão),
+    falhando fechado se o conteúdo não for uma imagem válida.
+    """
+    try:
+        return _reencodar_imagem(bytes_arquivo, nome_arquivo, "JPEG", "jpg", "image/jpeg", qualidade=qualidade, dimensoes=dimensoes)
     except Exception as e:
-        logging.warning(f"[JPG Converter] Erro ao converter '{nome_arquivo}' para JPG: {str(e)}. Mantendo formato original.")
-        return bytes_arquivo, nome_arquivo, mime_type
+        logging.warning(f"[JPG Converter] Imagem inválida '{configuracao.sanitizar_log(nome_arquivo)}': {configuracao.sanitizar_log(e)}")
+        raise ValueError(f"Arquivo de imagem inválido ou corrompido: {str(e)}") from e
+
 
 def converter_imagem_para_webp(bytes_arquivo, nome_arquivo, mime_type, qualidade=85, dimensoes=(1200, 720)):
     """
-    Converte os bytes de qualquer imagem (JPG, PNG, GIF, BMP, etc.) para o formato WebP ultra leve,
-    garantindo o redimensionamento/corte proporcional para 1200x720 por padrão.
-    Retorna (bytes_webp, novo_nome_arquivo, novo_mime_type)
+    Converte os bytes de qualquer imagem permitida para WebP (1200x720 por padrão),
+    falhando fechado se o conteúdo não for uma imagem válida.
     """
     try:
-        img = Image.open(BytesIO(bytes_arquivo))
-        
-        # Preservar canal alfa (transparência) se existir
-        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-            img = img.convert("RGBA")
-        else:
-            img = img.convert("RGB")
-            
-        if dimensoes:
-            img = ImageOps.fit(img, dimensoes, method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
-            
-        output = BytesIO()
-        img.save(output, format="WEBP", quality=qualidade, optimize=True)
-        bytes_webp = output.getvalue()
-        
-        base_name = os.path.splitext(nome_arquivo)[0]
-        novo_nome = f"{base_name}.webp"
-        
-        tamanho_orig = len(bytes_arquivo)
-        tamanho_novo = len(bytes_webp)
-        reducao = ((tamanho_orig - tamanho_novo) / tamanho_orig * 100) if tamanho_orig > 0 else 0
-        
-        logging.info(f"[WebP Converter] Imagem '{nome_arquivo}' ({tamanho_orig} bytes) convertida para '{novo_nome}' ({tamanho_novo} bytes) - Dimensões: {img.size[0]}x{img.size[1]} - Redução de {reducao:.1f}%")
-        return bytes_webp, novo_nome, "image/webp"
+        return _reencodar_imagem(bytes_arquivo, nome_arquivo, "WEBP", "webp", "image/webp", qualidade=qualidade, dimensoes=dimensoes)
     except Exception as e:
-        logging.warning(f"[WebP Converter] Erro ao converter '{nome_arquivo}' para WebP: {str(e)}. Mantendo formato original.")
-        return bytes_arquivo, nome_arquivo, mime_type
+        logging.warning(f"[WebP Converter] Imagem inválida '{configuracao.sanitizar_log(nome_arquivo)}': {configuracao.sanitizar_log(e)}")
+        raise ValueError(f"Arquivo de imagem inválido ou corrompido: {str(e)}") from e
+
 
 def fazer_upload_midia(nome_arquivo, bytes_arquivo, mime_type, metadados):
     """
@@ -952,15 +1052,16 @@ def fazer_upload_midia(nome_arquivo, bytes_arquivo, mime_type, metadados):
     configuracao.carregar_configuracoes()
     auth = HTTPBasicAuth(configuracao.WP_USUARIO, configuracao.WP_SENHA_APLICATIVO)
     url_media = f"{configuracao.WP_URL.rstrip('/')}/wp-json/wp/v2/media"
-    
-    # Conversão automática e transparente para JPG
-    bytes_arquivo, nome_arquivo, mime_type = converter_imagem_para_jpg(bytes_arquivo, nome_arquivo, mime_type)
-    
+
+    try:
+        bytes_arquivo, nome_arquivo, mime_type = converter_imagem_para_jpg(bytes_arquivo, nome_arquivo, mime_type)
+    except ValueError as e:
+        return False, str(e), None, None
+
     try:
         aplicar_rate_limit_humano(1.0, 2.0)
-        logging.info(f"Iniciando upload silencioso da mídia '{nome_arquivo}' em JPG em requisição única...")
+        logging.info(f"Iniciando upload silencioso da mídia '{configuracao.sanitizar_log(nome_arquivo)}' em JPG em requisição única...")
 
-        # Enviar o arquivo JPG e todos os metadados nativos em 1 único multipart/form-data
         files = {
             'file': (nome_arquivo, bytes_arquivo, mime_type)
         }
@@ -970,21 +1071,21 @@ def fazer_upload_midia(nome_arquivo, bytes_arquivo, mime_type, metadados):
             'caption': metadados.get("caption", "").strip(),
             'description': metadados.get("description", "").strip()
         }
-        
+
         resposta = executar_requisicao_wp("POST", url_media, auth=auth, headers=obter_cabecalhos_stealth(), files=files, data=data, timeout=30)
-        
+
         if resposta.status_code in [200, 201]:
             dados_midia = resposta.json()
             media_id = dados_midia.get("id")
             media_url = dados_midia.get("source_url")
-            logging.info(f"Mídia JPG '{nome_arquivo}' cadastrada com sucesso! ID: {media_id}, URL: {media_url}")
+            logging.info(f"Mídia JPG '{configuracao.sanitizar_log(nome_arquivo)}' cadastrada com sucesso! ID: {media_id}")
             return True, "Imagem enviada e metadados configurados com sucesso!", media_id, media_url
         else:
-            logging.error(f"Erro no upload da mídia ({resposta.status_code}): {resposta.text}")
+            logging.error(f"Erro no upload da mídia ({resposta.status_code}): {configuracao.sanitizar_log(resposta.text[:200])}")
             return False, f"Erro no upload da imagem: {resposta.text[:200]}", None, None
-            
+
     except Exception as e:
-        logging.error(f"Erro de conexão no upload da imagem: {str(e)}")
+        logging.error(f"Erro de conexão no upload da imagem: {configuracao.sanitizar_log(e)}")
         return False, f"Falha de conexão com a REST API do WordPress: {str(e)}", None, None
 
 def consultar_posts_em_lote(ids: list, incluir_categoria_url=True):

@@ -3,6 +3,9 @@ import json
 import logging
 import re
 import sys
+import socket
+import ipaddress
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 # Diretórios e caminhos do arquivo .env e data/
@@ -23,9 +26,86 @@ WP_USUARIO = ""
 WP_SENHA_APLICATIVO = ""
 PERFIL_ATIVO_ID = "catraca-livre"
 PERFIL_ATIVO_DADOS = {}
-FLASK_HOST = "0.0.0.0"
+FLASK_HOST = "127.0.0.1"
 FLASK_PORTA = 5050
-FLASK_DEPURACAO = True
+FLASK_DEPURACAO = False
+
+
+def sanitizar_log(valor):
+    """Remove quebras de linha e caracteres de controle ANSI para evitar log injection."""
+    return re.sub(r'[\x00-\x1f\x7f]', ' ', str(valor or ''))
+
+
+def _contem_controle_linha(valor):
+    return any(ch in str(valor or '') for ch in ('\r', '\n', '\x00'))
+
+
+def _sanitizar_valor_env(valor):
+    return re.sub(r'[\r\n\x00]', '', str(valor or ''))
+
+
+def _ip_proibido(ip_obj):
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validar_url_wordpress(url, resolver_dns=False):
+    """
+    Valida se a URL do WordPress usa HTTP/HTTPS público válido, sem credenciais embutidas
+    e sem apontar para endereços loopback, privados ou de metadata.
+    """
+    if not url or not isinstance(url, str):
+        return False, "URL do WordPress é obrigatória."
+
+    url_limpa = url.strip()
+    if _contem_controle_linha(url_limpa):
+        return False, "URL do WordPress contém caracteres inválidos."
+
+    try:
+        parsed = urlparse(url_limpa)
+    except Exception:
+        return False, "URL do WordPress inválida."
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, "URL do WordPress deve usar protocolo http:// ou https://."
+
+    if parsed.username or parsed.password or "@" in (parsed.netloc or ""):
+        return False, "URL do WordPress não pode conter credenciais embutidas."
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        return False, "URL do WordPress sem hostname válido."
+
+    if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+        return False, "URLs locais/internas não são permitidas para destinos WordPress."
+
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+        if _ip_proibido(ip_literal):
+            return False, "Endereços IP privados, loopback ou reservados não são permitidos."
+    except ValueError:
+        pass
+
+    if resolver_dns:
+        try:
+            infos = socket.getaddrinfo(hostname, None)
+            for info in infos:
+                ip_str = info[4][0].split("%")[0]
+                ip_obj = ipaddress.ip_address(ip_str)
+                if _ip_proibido(ip_obj):
+                    return False, "Hostname resolve para endereço IP privado, loopback ou reservado."
+        except socket.gaierror:
+            pass
+        except Exception:
+            return False, "Falha ao validar resolução de destino da URL."
+
+    return True, ""
 
 PERFIS_PADRAO = {
     "perfil_ativo": "catraca-livre",
@@ -110,12 +190,12 @@ def carregar_configuracoes():
     
     # Carregar porta, host e debug do .env se existirem
     load_dotenv(dotenv_path=CAMINHO_ENV, override=False)
-    FLASK_HOST = os.getenv("FLASK_HOST", "0.0.0.0")
+    FLASK_HOST = os.getenv("FLASK_HOST", "127.0.0.1")
     try:
         FLASK_PORTA = int(os.getenv("FLASK_PORT", 5050))
     except (ValueError, TypeError):
         FLASK_PORTA = 5050
-    FLASK_DEPURACAO = os.getenv("FLASK_DEBUG", "True").lower() == "true"
+    FLASK_DEPURACAO = os.getenv("FLASK_DEBUG", "False").lower() == "true"
     
     dados_perfis = carregar_perfis_json()
     PERFIL_ATIVO_ID = dados_perfis.get("perfil_ativo", "catraca-livre")
@@ -141,7 +221,7 @@ def carregar_configuracoes():
         WP_USUARIO = ""
         WP_SENHA_APLICATIVO = ""
         
-    logging.info(f"Configurações carregadas: Perfil ativo '{PERFIL_ATIVO_ID}' ({WP_URL})")
+    logging.info(f"Configurações carregadas: Perfil ativo '{sanitizar_log(PERFIL_ATIVO_ID)}' ({sanitizar_log(WP_URL)})")
 
 def obter_todos_perfis():
     """
@@ -187,16 +267,28 @@ def salvar_perfil(dados_perfil):
     wp_url = dados_perfil.get("wp_url", "").strip().rstrip("/")
     wp_usuario = dados_perfil.get("wp_usuario", "").strip()
     wp_senha = dados_perfil.get("wp_senha_aplicativo", "").strip()
-    
+    meta_key_linha_fina = (dados_perfil.get("meta_key_linha_fina", "subtitulo") or "subtitulo").strip()
+
+    if any(_contem_controle_linha(v) for v in (perfil_id, nome, wp_url, wp_usuario, wp_senha, meta_key_linha_fina)):
+        return False, "Campos do perfil contêm caracteres de controle inválidos."
+
     if not nome or not wp_url:
         return False, "Nome e URL do WordPress são obrigatórios."
-        
+
+    url_valida, msg_url = validar_url_wordpress(wp_url, resolver_dns=False)
+    if not url_valida:
+        return False, msg_url
+
     if not perfil_id:
         perfil_id = re.sub(r'[^a-z0-9\-]', '-', nome.lower()).strip('-')
-        
+
     dados = carregar_perfis_json()
     perfis = dados.get("perfis", [])
-    
+
+    perfil_existente = next((p for p in perfis if p.get("id") == perfil_id), None)
+    if not wp_senha and perfil_existente and not dados_perfil.get("limpar_senha"):
+        wp_senha = perfil_existente.get("wp_senha_aplicativo", "")
+
     novo_perfil = {
         "id": perfil_id,
         "nome": nome,
@@ -204,7 +296,7 @@ def salvar_perfil(dados_perfil):
         "wp_usuario": wp_usuario,
         "wp_senha_aplicativo": wp_senha,
         "tem_linha_fina": bool(dados_perfil.get("tem_linha_fina", False)),
-        "meta_key_linha_fina": (dados_perfil.get("meta_key_linha_fina", "subtitulo") or "subtitulo").strip(),
+        "meta_key_linha_fina": meta_key_linha_fina,
         "usar_resumo": bool(dados_perfil.get("usar_resumo", False)),
         "usar_seo_yoast": bool(dados_perfil.get("usar_seo_yoast", False))
     }
@@ -257,13 +349,13 @@ def sincronizar_env_com_perfil_ativo():
     try:
         with open(CAMINHO_ENV, "w", encoding="utf-8") as f:
             f.write("# Configurações do WordPress (Sincronizado automaticamente com o perfil ativo)\n")
-            f.write(f"WP_URL={WP_URL}\n")
-            f.write(f"WP_USER={WP_USUARIO}\n")
-            f.write(f"WP_APP_PASSWORD={WP_SENHA_APLICATIVO}\n\n")
+            f.write(f"WP_URL={_sanitizar_valor_env(WP_URL)}\n")
+            f.write(f"WP_USER={_sanitizar_valor_env(WP_USUARIO)}\n")
+            f.write(f"WP_APP_PASSWORD={_sanitizar_valor_env(WP_SENHA_APLICATIVO)}\n\n")
             f.write("# Configurações do Servidor Local\n")
-            f.write(f"FLASK_HOST={FLASK_HOST}\n")
-            f.write(f"FLASK_PORT={FLASK_PORTA}\n")
-            f.write(f"FLASK_DEBUG={str(FLASK_DEPURACAO)}\n")
+            f.write(f"FLASK_HOST={_sanitizar_valor_env(FLASK_HOST)}\n")
+            f.write(f"FLASK_PORT={_sanitizar_valor_env(FLASK_PORTA)}\n")
+            f.write(f"FLASK_DEBUG={_sanitizar_valor_env(FLASK_DEPURACAO)}\n")
     except Exception as e:
         logging.warning(f"Não foi possível sincronizar .env: {str(e)}")
 

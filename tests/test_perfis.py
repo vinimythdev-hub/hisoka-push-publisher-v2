@@ -304,6 +304,7 @@ class TestRotasPerfisAPI(unittest.TestCase):
     def setUp(self):
         self.app = app.test_client()
         self.app.testing = True
+        self.auth_headers = {"X-Hisoka-Token": app.config["API_AUTH_TOKEN"]}
 
     @patch('configuracao.obter_todos_perfis')
     @patch('configuracao.obter_perfil_ativo')
@@ -317,7 +318,7 @@ class TestRotasPerfisAPI(unittest.TestCase):
         }
         mock_ativo.return_value = {"id": "p1", "nome": "Portal 1"}
 
-        response = self.app.get('/api/profiles')
+        response = self.app.get('/api/profiles', headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.is_json)
         data = response.get_json()
@@ -329,12 +330,12 @@ class TestRotasPerfisAPI(unittest.TestCase):
     def test_api_profiles_select(self, mock_ativo, mock_selecionar):
         mock_selecionar.return_value = (True, "Perfil ativado com sucesso.")
         mock_ativo.return_value = {"id": "catraca-livre", "nome": "Catraca Livre"}
-        response = self.app.post('/api/profiles/select', json={"profile_id": "catraca-livre"})
+        response = self.app.post('/api/profiles/select', json={"profile_id": "catraca-livre"}, headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
 
         # Teste com payload sem profile_id
-        response_invalido = self.app.post('/api/profiles/select', json={})
+        response_invalido = self.app.post('/api/profiles/select', json={}, headers=self.auth_headers)
         self.assertEqual(response_invalido.status_code, 400)
 
     @patch('configuracao.salvar_perfil')
@@ -347,18 +348,18 @@ class TestRotasPerfisAPI(unittest.TestCase):
             "wp_usuario": "user",
             "wp_senha_aplicativo": "pass"
         }
-        response = self.app.post('/api/profiles/save', json=novo_perfil)
+        response = self.app.post('/api/profiles/save', json=novo_perfil, headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
 
         # Teste com payload vazio
-        response_invalido = self.app.post('/api/profiles/save', json={})
+        response_invalido = self.app.post('/api/profiles/save', json={}, headers=self.auth_headers)
         self.assertEqual(response_invalido.status_code, 400)
 
     @patch('configuracao.excluir_perfil')
     def test_api_profiles_delete(self, mock_excluir):
         mock_excluir.return_value = (True, "Perfil excluído com sucesso.")
-        response = self.app.delete('/api/profiles/p-delete')
+        response = self.app.delete('/api/profiles/p-delete', headers=self.auth_headers)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
 

@@ -4,17 +4,29 @@ from servicos.wordpress import testar_conexao_wordpress
 
 bp_configuracao = Blueprint('configuracao_rotas', __name__)
 
+
+def _sanitizar_perfil_resposta(perfil):
+    """Remove a senha de aplicativo em texto puro da resposta JSON, mantendo flag indicadora."""
+    if not isinstance(perfil, dict):
+        return {}
+    copia = dict(perfil)
+    copia["possui_senha"] = bool(copia.get("wp_senha_aplicativo"))
+    copia["wp_senha_aplicativo"] = ""
+    return copia
+
+
 @bp_configuracao.route("/api/profiles", methods=["GET"])
 def listar_perfis():
     """
-    Retorna a lista de perfis disponíveis e o ID do perfil ativo.
+    Retorna a lista de perfis disponíveis e o ID do perfil ativo (sem segredos em texto puro).
     """
     configuracao.carregar_configuracoes()
     todos = configuracao.obter_todos_perfis()
+    perfis_sanitizados = [_sanitizar_perfil_resposta(p) for p in todos.get("perfis", [])]
     return jsonify({
         "success": True,
         "perfil_ativo": configuracao.PERFIL_ATIVO_ID,
-        "perfis": todos.get("perfis", [])
+        "perfis": perfis_sanitizados
     })
 
 @bp_configuracao.route("/api/profiles/select", methods=["POST"])
@@ -26,7 +38,7 @@ def selecionar_perfil():
     if not dados or "profile_id" not in dados:
         return jsonify({"success": False, "message": "ID do perfil não informado."}), 400
         
-    perfil_id = dados.get("profile_id", "").strip()
+    perfil_id = str(dados.get("profile_id") or "").strip()
     sucesso, mensagem = configuracao.selecionar_perfil_ativo(perfil_id)
     
     if sucesso:
@@ -35,7 +47,7 @@ def selecionar_perfil():
             "success": True,
             "message": mensagem,
             "perfil_ativo": configuracao.PERFIL_ATIVO_ID,
-            "perfil": perfil_ativo
+            "perfil": _sanitizar_perfil_resposta(perfil_ativo)
         })
     else:
         return jsonify({"success": False, "message": mensagem}), 400
@@ -54,7 +66,7 @@ def salvar_perfil_api():
         return jsonify({
             "success": True,
             "message": "Perfil salvo com sucesso!",
-            "perfil": resultado,
+            "perfil": _sanitizar_perfil_resposta(resultado),
             "perfil_ativo": configuracao.PERFIL_ATIVO_ID
         })
     else:
@@ -79,7 +91,7 @@ def excluir_perfil_api(profile_id):
 def gerenciar_configuracoes():
     """
     Compatibilidade legada:
-    GET: Retorna as configurações do perfil ativo.
+    GET: Retorna as configurações do perfil ativo sem expor a senha em texto puro.
     POST: Salva credenciais no perfil ativo e sincroniza.
     """
     configuracao.carregar_configuracoes()
@@ -90,9 +102,9 @@ def gerenciar_configuracoes():
         if not dados:
             return jsonify({"success": False, "message": "Nenhum dado recebido."}), 400
             
-        wp_url = dados.get("wp_url", "").strip().rstrip("/")
-        wp_usuario = dados.get("wp_user", "").strip()
-        wp_senha = dados.get("wp_app_password", "").strip()
+        wp_url = str(dados.get("wp_url") or "").strip().rstrip("/")
+        wp_usuario = str(dados.get("wp_user") or "").strip()
+        wp_senha = str(dados.get("wp_app_password") or "").strip()
         
         if not wp_url or not wp_usuario or not wp_senha:
             return jsonify({"success": False, "message": "Todos os campos de credenciais são obrigatórios."}), 400
@@ -107,33 +119,47 @@ def gerenciar_configuracoes():
             return jsonify({
                 "success": True,
                 "message": "Configurações salvas no perfil ativo com sucesso!",
-                "perfil": res
+                "perfil": _sanitizar_perfil_resposta(res)
             })
         else:
-            return jsonify({"success": False, "message": str(res)}), 500
+            return jsonify({"success": False, "message": str(res)}), 400
             
-    # GET: Retorna dados configurados do perfil ativo
+    # GET: Retorna dados configurados do perfil ativo (senha redigida)
     return jsonify({
         "wp_url": configuracao.WP_URL,
         "wp_user": configuracao.WP_USUARIO,
-        "wp_app_password": configuracao.WP_SENHA_APLICATIVO,
+        "wp_app_password": "",
+        "has_app_password": bool(configuracao.WP_SENHA_APLICATIVO),
         "perfil_ativo": configuracao.PERFIL_ATIVO_ID,
-        "perfil": perfil_ativo
+        "perfil": _sanitizar_perfil_resposta(perfil_ativo)
     })
 
 @bp_configuracao.route("/test-connection", methods=["POST"])
 def testar_conexao():
     """
-    Testa a conexão física com o host do WordPress usando as credenciais enviadas (ou do perfil ativo se omitidas).
+    Testa a conexão física com o host do WordPress sem vazar credenciais armazenadas para outra URL.
     """
+    configuracao.carregar_configuracoes()
     dados = request.get_json() or {}
-    
-    wp_url = dados.get("wp_url", "").strip().rstrip("/") or configuracao.WP_URL
-    wp_usuario = dados.get("wp_user", "").strip() or configuracao.WP_USUARIO
-    wp_senha = dados.get("wp_app_password", "").strip() or configuracao.WP_SENHA_APLICATIVO
-    
+
+    wp_url_informada = str(dados.get("wp_url") or "").strip().rstrip("/")
+    url_ativa = (configuracao.WP_URL or "").strip().rstrip("/")
+    wp_url = wp_url_informada or url_ativa
+
+    url_valida, msg_url = configuracao.validar_url_wordpress(wp_url, resolver_dns=False)
+    if not url_valida:
+        return jsonify({"success": False, "message": msg_url}), 400
+
+    mesmo_destino_ativo = bool(url_ativa and wp_url == url_ativa)
+    wp_usuario = str(dados.get("wp_user") or "").strip()
+    wp_senha = str(dados.get("wp_app_password") or "").strip()
+
+    if mesmo_destino_ativo:
+        wp_usuario = wp_usuario or configuracao.WP_USUARIO
+        wp_senha = wp_senha or configuracao.WP_SENHA_APLICATIVO
+
     if not wp_url or not wp_usuario or not wp_senha:
-        return jsonify({"success": False, "message": "Preencha todos os campos para testar ou selecione um perfil configurado."}), 400
+        return jsonify({"success": False, "message": "Preencha URL, usuário e senha de aplicativo para testar essa conexão."}), 400
         
     sucesso, mensagem = testar_conexao_wordpress(wp_url, wp_usuario, wp_senha)
     

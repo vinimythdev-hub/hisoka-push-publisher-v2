@@ -8,12 +8,8 @@
     <meta property="og:title" content="Hisoka Push V2 - Clean Slate">
     <meta property="og:description" content="Painel local premium para colar, exportar em JSON e agendar artigos no WordPress.">
     <meta property="og:type" content="website">
-    <script>
-        (function() {
-            const theme = localStorage.getItem('wp-pub-theme') || 'light';
-            document.documentElement.setAttribute('data-theme', theme);
-        })();
-    </script>
+    <meta name="csrf-token" content="{{ api_token }}">
+    <script src="/estatico/js/tema-init.js"></script>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -184,12 +180,12 @@
                         <form id="article-form" class="article-form">
                             <!-- SEÇÃO 1: METADADOS DO ARTIGO -->
                             <div class="form-section-group" id="section-meta">
-                                <h3 class="form-section-title">
+                                <h2 class="form-section-title">
                                     <svg xmlns="http://www.w3.org/2000/svg" class="svg-icon text-gradient" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5">
                                         <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
                                     </svg>
                                     Metadados do Artigo (♥)
-                                </h3>
+                                </h2>
                                 <div class="form-section-body">
                                     <!-- Título e Slug -->
                                     <div class="form-row split">
@@ -252,12 +248,12 @@
 
                             <!-- SEÇÃO 2: CONTEÚDO HTML -->
                             <div class="form-section-group" id="section-editor">
-                                <h3 class="form-section-title">
+                                <h2 class="form-section-title">
                                     <svg xmlns="http://www.w3.org/2000/svg" class="svg-icon text-gradient" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5">
                                         <path d="M12 2L2 12l10 10 10-10L12 2z"/>
                                     </svg>
                                     Editor de Conteúdo HTML (♦)
-                                </h3>
+                                </h2>
                                 <div class="form-section-body">
 
 
@@ -278,7 +274,7 @@
 
                             <!-- SEÇÃO 3A: RESUMO DO ARTIGO (NATIVO WP EXCERPT) -->
                             <div class="form-section-group" id="section-resumo">
-                                <h3 class="form-section-title">
+                                <h2 class="form-section-title">
                                     <svg xmlns="http://www.w3.org/2000/svg" class="svg-icon text-gradient" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
                                         <polyline points="14 2 14 8 20 8"/>
@@ -286,7 +282,7 @@
                                         <line x1="16" y1="17" x2="8" y2="17"/>
                                     </svg>
                                     Resumo do Artigo (♠)
-                                </h3>
+                                </h2>
                                 <div class="form-section-body">
                                     <div class="form-group">
                                         <div class="label-with-counter">
@@ -304,12 +300,12 @@
 
                             <!-- SEÇÃO 3B: METADADOS YOAST SEO -->
                             <div class="form-section-group" id="section-seo">
-                                <h3 class="form-section-title">
+                                <h2 class="form-section-title">
                                     <svg xmlns="http://www.w3.org/2000/svg" class="svg-icon text-gradient" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5">
                                         <path d="M12 8.5a3 3 0 1 0-3-3a3.5 3.5 0 0 0 .5 1.8a3 3 0 1 0-2.5 4.7a3.5 3.5 0 0 0 1.8-.5a3 3 0 1 0 6.4 0a3.5 3.5 0 0 0 1.8.5a3 3 0 1 0-2.5-4.7a3.5 3.5 0 0 0 .5-1.8a3 3 0 1 0-3 3zm1.5 6.5h-3l-1.5 4h6l-1.5-4z"/>
                                     </svg>
                                     Otimização Yoast SEO (♣)
-                                </h3>
+                                </h2>
                                 <div class="form-section-body">
                                     <div class="form-row split">
                                         <div class="form-group">
@@ -334,12 +330,12 @@
 
                             <!-- SEÇÃO 4: AGENDAMENTO E STATUS -->
                             <div class="form-section-group" id="section-schedule">
-                                <h3 class="form-section-title">
+                                <h2 class="form-section-title">
                                     <svg xmlns="http://www.w3.org/2000/svg" class="svg-icon text-gradient" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5">
                                         <path d="M12 2C9.5 7 5.5 8 5.5 11.5c0 3 2.5 4.5 4.5 4.5c.8 0 1.5-.2 2-.5c.5.3 1.2.5 2 .5c2 0 4.5-1.5 4.5-4.5C18.5 8 14.5 7 12 2zm1.5 15h-3l-1.5 4h6l-1.5-4z"/>
                                     </svg>
                                     Status e Agendamento (♠)
-                                </h3>
+                                </h2>
                                 <div class="form-section-body">
                                     <div class="form-row split">
                                         <div class="form-group">
@@ -514,10 +510,10 @@
                     <!-- ABA 3: UPLOAD DE MÍDIAS EM LOTE -->
                     <div class="tab-content hidden" id="media-mode-content">
                         <div class="media-batch-wrapper">
-                            <h3 class="form-section-title">
+                            <h2 class="form-section-title">
                                 <span style="color: var(--color-primary); font-size: 1.25rem; margin-right: 0.25rem;">♣</span>
                                 Upload de Imagens em Lote
-                            </h3>
+                            </h2>
                             
                             <div class="form-row split">
                                 <div class="form-group">
@@ -580,7 +576,7 @@
                                     <span id="media-carousel-indicator">Lote 1 de 1</span>
                                     <button type="button" class="btn btn-secondary" id="btn-media-carousel-next" title="Próximo Lote">Próximo →</button>
                                 </div>
-                                <h4 class="sub-section-title" id="title-lotes-gerados" style="display: none; margin-bottom: 0.75rem;">Lotes de Mídias Preparados</h4>
+                                <h3 class="sub-section-title" id="title-lotes-gerados" style="display: none; margin-bottom: 0.75rem;">Lotes de Mídias Preparados</h3>
                                 <div id="lotes-midia-feed" class="lotes-midia-feed">
                                     <!-- Renderizado via JavaScript -->
                                 </div>
@@ -727,7 +723,7 @@
                                         </svg>
                                         Digite algo no editor de conteúdo HTML para ver a mágica acontecer aqui...
                                     </div>
-                                    <div class="live-preview-content hidden" id="live-preview-content"></div>
+                                    <iframe class="live-preview-content hidden" id="live-preview-content" sandbox="" title="Prévia Ao Vivo do Artigo"></iframe>
                                 </div>
                             </div>
                         </div>
@@ -831,12 +827,12 @@
 
                     <!-- Configurações Específicas do Perfil (Linha Fina e Resumo) -->
                     <div class="profile-advanced-box mt-1">
-                        <h4 class="profile-advanced-title">
+                        <h3 class="profile-advanced-title">
                             <svg xmlns="http://www.w3.org/2000/svg" class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
                             </svg>
                             Regras e Campos Personalizados do Perfil
-                        </h4>
+                        </h3>
 
                         <div class="form-group mt-1">
                             <div class="switch-wrapper">
